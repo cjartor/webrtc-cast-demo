@@ -1,0 +1,25 @@
+{
+  "name": "webrtc-cast-demo",
+  "version": "1.0.0",
+  "description": "WebRTC screen casting demo with signaling server",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "keywords": [
+    "webrtc",
+    "screen-casting",
+    "websocket",
+    "signaling-server"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "express": "^4.18.2",
+    "ws": "^8.14.2"
+  },
+  "engines": {
+    "node": ">=14.0.0"
+  }
+}
