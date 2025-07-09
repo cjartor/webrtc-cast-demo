@@ -45,6 +45,12 @@ wss.on('connection', ws => {
         // 发送端停止共享
         senderState.isSharing = false;
         console.log('Sender stopped sharing');
+
+        // 通知接收端发送端已停止共享
+        if (receiver && receiver.readyState === WebSocket.OPEN) {
+          console.log('Notifying receiver that sender stopped sharing');
+          receiver.send(JSON.stringify({ type: 'sender_stopped' }));
+        }
       } else {
         // 中继 SDP / ICE 信息
         const target = ws.role === 'sender' ? receiver : sender;

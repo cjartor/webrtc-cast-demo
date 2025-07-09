@@ -193,14 +193,12 @@
       if (pc) {
         pc.close();
         pc = null;
-        addDebugInfo('WebRTC连接已关闭');
       }
 
       // 关闭WebSocket连接
       if (socket) {
         socket.close();
         socket = null;
-        addDebugInfo('WebSocket连接已关闭');
       }
 
       // 清理视频显示
@@ -222,8 +220,6 @@
 
       socket.addEventListener('open', () => {
         updateStatus('WebSocket连接已建立，等待发送端...');
-        addDebugInfo('WebSocket连接已建立');
-        addDebugInfo('发送接收端标识到服务器');
         socket.send(JSON.stringify({ type: 'receiver' }));
         reconnectAttempts = 0; // 重置重连计数
         updateButtonStates(true);
@@ -231,7 +227,6 @@
 
         // 初始化WebRTC连接
         initWebRTC();
-        addDebugInfo('WebRTC连接已初始化，等待offer...');
       });
 
       socket.addEventListener('error', (error) => {
@@ -242,7 +237,6 @@
 
       socket.addEventListener('close', () => {
         updateStatus('WebSocket连接已关闭');
-        addDebugInfo('WebSocket连接已关闭');
 
         if (isConnected) {
           // 尝试重连
@@ -281,22 +275,15 @@
 
     function initWebRTC() {
       pc = new RTCPeerConnection({
-        iceServers: [
-          { urls: 'stun:stun.l.google.com:19302' },
-          { urls: 'stun:stun1.l.google.com:19302' }
-        ]
+        // iceServers: [
+        //   { urls: 'stun:stun.l.google.com:19302' },
+        //   { urls: 'stun:stun1.l.google.com:19302' }
+        // ]
       });
 
       pc.ontrack = e => {
-        addDebugInfo('收到远程视频流');
-
         if (e.streams && e.streams[0]) {
           const stream = e.streams[0];
-          const tracks = stream.getTracks();
-
-          tracks.forEach((track, index) => {
-            addDebugInfo(`Track ${index}: ${track.kind}, enabled: ${track.enabled}, state: ${track.readyState}`);
-          });
 
           updateStatus('已连接，正在显示屏幕共享');
           remoteVideo.srcObject = stream;
@@ -307,7 +294,6 @@
 
           // 添加视频元素事件监听
           remoteVideo.onloadedmetadata = () => {
-            addDebugInfo(`视频元数据已加载: ${remoteVideo.videoWidth}x${remoteVideo.videoHeight}`);
             // 强制播放
             remoteVideo.play().catch(error => {
               updateStatus('视频播放失败: ' + error.message);
@@ -316,15 +302,10 @@
           };
 
           remoteVideo.oncanplay = () => {
-            addDebugInfo('视频可以播放');
             // 再次尝试播放
             remoteVideo.play().catch(error => {
               addDebugInfo(`播放失败: ${error.message}`);
             });
-          };
-
-          remoteVideo.onplay = () => {
-            addDebugInfo('视频开始播放');
           };
 
           remoteVideo.onerror = (error) => {
@@ -349,15 +330,12 @@
       pc.onicecandidate = e => {
         if (e.candidate && socket) {
           socket.send(JSON.stringify({ type: 'candidate', candidate: e.candidate }));
-          addDebugInfo('发送ICE candidate');
         }
       };
 
       pc.onconnectionstatechange = () => {
-        addDebugInfo(`WebRTC连接状态变化: ${pc.connectionState}`);
         if (pc.connectionState === 'connecting') {
           updateStatus('正在建立WebRTC连接...');
-          addDebugInfo('WebRTC开始连接');
         } else if (pc.connectionState === 'connected') {
           updateStatus('WebRTC连接已建立，正在接收屏幕共享');
           addDebugInfo('WebRTC连接成功建立');
@@ -391,27 +369,27 @@
         }
 
         const msg = JSON.parse(data);
-        addDebugInfo(`收到消息: ${msg.type}`);
 
         if (!pc) {
-          addDebugInfo('WebRTC连接未初始化，忽略消息');
           return;
         }
 
         if (msg.type === 'offer') {
           updateStatus('收到Offer，正在建立连接...');
-          addDebugInfo('收到Offer，正在建立连接...');
-          addDebugInfo('设置远程描述...');
           await pc.setRemoteDescription(new RTCSessionDescription(msg));
-          addDebugInfo('创建Answer...');
           const answer = await pc.createAnswer();
           await pc.setLocalDescription(answer);
-          addDebugInfo('发送Answer到发送端');
           socket.send(JSON.stringify(pc.localDescription));
-          addDebugInfo('Answer发送完成，等待连接建立...');
         } else if (msg.type === 'candidate') {
           await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
-          addDebugInfo('添加ICE candidate');
+        } else if (msg.type === 'sender_stopped') {
+          updateStatus('发送端已停止共享，自动断开连接');
+          addDebugInfo('发送端停止共享，执行自动断开');
+
+          // 自动断开连接
+          setTimeout(() => {
+            leaveRoom();
+          }, 1000); // 1秒后自动断开，给用户时间看到提示
         }
       } catch (error) {
         updateStatus('连接出错: ' + error.message);
