@@ -13,6 +13,7 @@ app.use(express.static(__dirname));
 
 let receiver = null;
 let sender = null;
+let senderState = { isSharing: false }; // 跟踪发送端状态
 
 wss.on('connection', ws => {
   console.log('WebSocket connection established');
@@ -30,6 +31,20 @@ wss.on('connection', ws => {
         receiver = ws;
         ws.role = 'receiver';
         console.log('Receiver connected');
+
+        // 如果发送端已经在共享屏幕，通知发送端重新发送offer
+        if (sender && sender.readyState === WebSocket.OPEN && senderState.isSharing) {
+          console.log('Notifying sender to resend offer for new receiver');
+          sender.send(JSON.stringify({ type: 'resend_offer' }));
+        }
+      } else if (msg.type === 'sender_sharing_started') {
+        // 发送端开始共享
+        senderState.isSharing = true;
+        console.log('Sender started sharing');
+      } else if (msg.type === 'sender_sharing_stopped') {
+        // 发送端停止共享
+        senderState.isSharing = false;
+        console.log('Sender stopped sharing');
       } else {
         // 中继 SDP / ICE 信息
         const target = ws.role === 'sender' ? receiver : sender;
@@ -49,6 +64,7 @@ wss.on('connection', ws => {
     console.log(`WebSocket connection closed for ${ws.role}`);
     if (ws.role === 'sender') {
       sender = null;
+      senderState.isSharing = false;
     } else if (ws.role === 'receiver') {
       receiver = null;
     }

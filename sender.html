@@ -23,7 +23,6 @@
 
     function updateStatus(message) {
       statusDiv.textContent = message;
-      console.log('Status:', message);
     }
 
     const socket = new WebSocket('ws://localhost:3000');
@@ -36,22 +35,44 @@
 
     socket.addEventListener('error', (error) => {
       updateStatus('WebSocket连接错误');
-      console.error('WebSocket error:', error);
     });
 
-    const pc = new RTCPeerConnection({
-      iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' }
-      ]
-    });
+    let pc = null;
+
+    // 初始化RTCPeerConnection的函数
+    function initPeerConnection() {
+      pc = new RTCPeerConnection({
+        // iceServers: [
+        //   { urls: 'stun:stun.l.google.com:19302' },
+        //   { urls: 'stun:stun1.l.google.com:19302' }
+        // ]
+      });
+
+      pc.onicecandidate = e => {
+        if (e.candidate) {
+          socket.send(JSON.stringify({ type: 'candidate', candidate: e.candidate }));
+          console.log('发送ICE candidate');
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        console.log('连接状态变化:', pc.connectionState);
+        if (pc.connectionState === 'connected') {
+          updateStatus('WebRTC连接已建立，正在共享屏幕');
+        } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+          updateStatus('连接已断开');
+        }
+      };
+
+      console.log('RTCPeerConnection已初始化');
+    }
+
+    // 初始化连接
+    initPeerConnection();
 
     socket.onmessage = async (event) => {
       try {
         let data;
-
-        console.log('收到消息类型:', typeof event.data);
-        console.log('消息内容:', event.data);
 
         // 处理不同类型的消息数据
         if (typeof event.data === 'string') {
@@ -63,46 +84,76 @@
           // 如果收到ArrayBuffer，转换为字符串
           data = new TextDecoder().decode(event.data);
         } else {
-          console.error('未知的消息类型:', typeof event.data, event.data);
+          console.log('收到未知类型的消息: ' + typeof event.data);
           updateStatus('收到未知类型的消息: ' + typeof event.data);
           return;
         }
 
-        console.log('解析前的数据:', data);
         const msg = JSON.parse(data);
-        console.log('解析后的消息:', msg.type);
+        console.log('收到消息:', msg.type);
 
         if (msg.type === 'answer') {
+          console.log('收到answer，设置远程描述');
           await pc.setRemoteDescription(new RTCSessionDescription(msg));
-          console.log('设置远程描述成功');
           updateStatus('连接已建立，正在共享屏幕');
+          console.log('Answer处理完成，连接状态:', pc.connectionState);
         } else if (msg.type === 'candidate') {
+          console.log('收到ICE candidate');
           await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
-          console.log('添加ICE candidate');
+        } else if (msg.type === 'resend_offer') {
+          // 接收端重新连接，需要重新发送offer
+          console.log('收到重新发送offer请求，当前连接状态:', pc.connectionState, '是否有流:', !!stream);
+          updateStatus('新的接收端加入，正在重新建立连接...');
+          if (stream) {
+            await resendOffer();
+          } else {
+            console.log('没有可用的流，无法重新发送offer');
+            updateStatus('没有可用的流，请先开始屏幕共享');
+          }
         }
       } catch (error) {
-        console.error('处理消息时出错:', error);
-        console.error('错误消息数据类型:', typeof event.data);
-        console.error('错误消息数据:', event.data);
+        console.error('消息处理错误:', error);
         updateStatus('连接出错: ' + error.message);
       }
     };
 
-    pc.onicecandidate = e => {
-      if (e.candidate) {
-        console.log('发送ICE candidate');
-        socket.send(JSON.stringify({ type: 'candidate', candidate: e.candidate }));
-      }
-    };
 
-    pc.onconnectionstatechange = () => {
-      console.log('连接状态:', pc.connectionState);
-      if (pc.connectionState === 'connected') {
-        updateStatus('WebRTC连接已建立，正在共享屏幕');
-      } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
-        updateStatus('连接已断开');
+
+    // 重新发送offer的函数
+    async function resendOffer() {
+      try {
+        console.log('开始重新发送offer...');
+
+        // 关闭旧的连接
+        if (pc) {
+          pc.close();
+          console.log('旧连接已关闭');
+        }
+
+        // 重新初始化PeerConnection
+        initPeerConnection();
+
+        // 重新添加tracks
+        if (stream) {
+          stream.getTracks().forEach(track => {
+            pc.addTrack(track, stream);
+            console.log('重新添加track:', track.kind);
+          });
+        }
+
+        // 创建并发送新的offer
+        console.log('创建新的offer...');
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        console.log('发送offer到接收端...');
+        socket.send(JSON.stringify(pc.localDescription));
+        console.log('重新发送offer完成，offer内容:', pc.localDescription);
+        updateStatus('重新连接中，等待接收端响应...');
+      } catch (error) {
+        console.error('重新连接失败:', error);
+        updateStatus('重新连接失败: ' + error.message);
       }
-    };
+    }
 
     async function start() {
       try {
@@ -116,9 +167,6 @@
           audio: false
         });
 
-        console.log('获得屏幕共享流:', stream);
-        console.log('流中的tracks:', stream.getTracks());
-
         localVideo.srcObject = stream;
         localVideo.style.display = 'block';
         startBtn.style.display = 'none';
@@ -126,15 +174,8 @@
 
         // 监听屏幕共享结束事件
         stream.getVideoTracks()[0].addEventListener('ended', () => {
-          console.log('屏幕共享已结束');
           stop();
         });
-
-        // 添加视频元素事件监听
-        localVideo.onloadedmetadata = () => {
-          console.log('本地视频元数据已加载');
-          console.log('本地视频尺寸:', localVideo.videoWidth, 'x', localVideo.videoHeight);
-        };
 
         // 清除之前的tracks
         pc.getSenders().forEach(sender => {
@@ -145,29 +186,20 @@
 
         // 添加tracks到PeerConnection
         stream.getTracks().forEach((track, index) => {
-          console.log(`添加track ${index}到PeerConnection:`, {
-            kind: track.kind,
-            enabled: track.enabled,
-            readyState: track.readyState,
-            label: track.label
-          });
-
           const sender = pc.addTrack(track, stream);
-          console.log('Sender:', sender);
         });
 
-        console.log('PeerConnection senders:', pc.getSenders());
-
         const offer = await pc.createOffer();
-        console.log('创建的Offer:', offer);
 
         await pc.setLocalDescription(offer);
         socket.send(JSON.stringify(pc.localDescription));
-        console.log('发送Offer');
+
+        // 通知服务器开始共享
+        socket.send(JSON.stringify({ type: 'sender_sharing_started' }));
+
         updateStatus('等待接收端连接...');
 
       } catch (error) {
-        console.error('开始屏幕共享时出错:', error);
         updateStatus('屏幕共享失败: ' + error.message);
         startBtn.style.display = 'block';
       }
@@ -182,6 +214,9 @@
       startBtn.style.display = 'block';
       stopBtn.style.display = 'none';
       updateStatus('屏幕共享已停止');
+
+      // 通知服务器停止共享
+      socket.send(JSON.stringify({ type: 'sender_sharing_stopped' }));
 
       // 关闭PeerConnection
       pc.close();

@@ -46,18 +46,77 @@
       font-size: 12px;
       display: none;
     }
+
+    .control-buttons {
+      text-align: center;
+      margin: 20px 0;
+    }
+
+    .control-buttons button {
+      padding: 10px 20px;
+      margin: 0 10px;
+      font-size: 16px;
+      border: none;
+      border-radius: 5px;
+      cursor: pointer;
+      transition: background-color 0.3s;
+    }
+
+    .join-btn {
+      background-color: #28a745;
+      color: white;
+    }
+
+    .join-btn:hover:not(:disabled) {
+      background-color: #218838;
+    }
+
+    .leave-btn {
+      background-color: #dc3545;
+      color: white;
+    }
+
+    .leave-btn:hover:not(:disabled) {
+      background-color: #c82333;
+    }
+
+    .control-buttons button:disabled {
+      background-color: #6c757d;
+      cursor: not-allowed;
+      opacity: 0.6;
+    }
+
+    .debug-btn {
+      padding: 5px 10px;
+      margin: 10px 0;
+      background-color: #6c757d;
+      color: white;
+      border: none;
+      border-radius: 3px;
+      cursor: pointer;
+    }
+
+    .debug-btn:hover {
+      background-color: #5a6268;
+    }
   </style>
 </head>
 
 <body>
   <h2>Receiver (接收投屏)</h2>
-  <div id="status">等待连接...</div>
+
+  <div class="control-buttons">
+    <button id="joinBtn" class="join-btn" onclick="joinRoom()">加入房间</button>
+    <button id="leaveBtn" class="leave-btn" onclick="leaveRoom()" disabled>退出房间</button>
+  </div>
+
+  <div id="status">点击"加入房间"开始连接...</div>
 
   <div class="video-container">
     <video id="remoteVideo" autoplay playsinline muted controls style="display: none;"></video>
     <div id="videoPlaceholder"
       style="width: 90%; max-width: 1200px; height: 400px; border: 2px dashed #ccc; border-radius: 8px; display: flex; align-items: center; justify-content: center; background-color: #f8f9fa; color: #6c757d; font-size: 18px;">
-      等待视频流...
+      等待加入房间...
     </div>
   </div>
 
@@ -66,7 +125,7 @@
     <div id="debugContent"></div>
   </div>
 
-  <button onclick="toggleDebug()" style="margin: 10px 0; padding: 5px 10px;">显示/隐藏调试信息</button>
+  <button class="debug-btn" onclick="toggleDebug()">显示/隐藏调试信息</button>
 
   <script>
     const statusDiv = document.getElementById('status');
@@ -74,10 +133,19 @@
     const videoPlaceholder = document.getElementById('videoPlaceholder');
     const debugInfo = document.getElementById('debugInfo');
     const debugContent = document.getElementById('debugContent');
+    const joinBtn = document.getElementById('joinBtn');
+    const leaveBtn = document.getElementById('leaveBtn');
+
+    let socket = null;
+    let pc = null;
+    let reconnectAttempts = 0;
+    let isConnected = false;
+    let reconnectTimer = null;
+    const maxReconnectAttempts = 5;
+    const reconnectDelay = 2000; // 2秒
 
     function updateStatus(message) {
       statusDiv.textContent = message;
-      console.log('Status:', message);
     }
 
     function toggleDebug() {
@@ -85,118 +153,227 @@
     }
 
     function addDebugInfo(message) {
+      const timestamp = new Date().toLocaleTimeString();
       const newLine = document.createElement('div');
-      newLine.textContent = message;
+      newLine.textContent = `[${timestamp}] ${message}`;
       debugContent.appendChild(newLine);
       debugContent.scrollTop = debugContent.scrollHeight; // 滚动到底部
     }
 
-    const socket = new WebSocket('ws://localhost:3000');
+    function updateButtonStates(connected) {
+      joinBtn.disabled = connected;
+      leaveBtn.disabled = !connected;
+      isConnected = connected;
+    }
 
-    socket.addEventListener('open', () => {
-      updateStatus('WebSocket连接已建立，等待发送端...');
-      socket.send(JSON.stringify({ type: 'receiver' }));
-    });
+    function joinRoom() {
+      if (isConnected) return;
 
-    socket.addEventListener('error', (error) => {
-      updateStatus('WebSocket连接错误');
-      console.error('WebSocket error:', error);
-    });
+      addDebugInfo('开始加入房间...');
+      updateStatus('正在连接...');
+      updateButtonStates(false); // 连接中状态，两个按钮都禁用
+      joinBtn.textContent = '连接中...';
 
-    const pc = new RTCPeerConnection({
-      iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' }
-      ]
-    });
+      connectWebSocket();
+    }
 
-    pc.ontrack = e => {
-      console.log('收到远程视频流');
-      console.log('Track event:', e);
-      console.log('Streams count:', e.streams.length);
-      console.log('Tracks in stream:', e.streams[0] ? e.streams[0].getTracks().length : 'No stream');
+    function leaveRoom() {
+      if (!isConnected) return;
 
-      if (e.streams && e.streams[0]) {
-        const stream = e.streams[0];
-        const tracks = stream.getTracks();
-        console.log('Stream tracks:', tracks);
+      addDebugInfo('退出房间...');
+      updateStatus('正在断开连接...');
 
-        tracks.forEach((track, index) => {
-          console.log(`Track ${index}:`, {
-            kind: track.kind,
-            enabled: track.enabled,
-            readyState: track.readyState,
-            muted: track.muted
+      // 清除重连定时器
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+
+      // 关闭WebRTC连接
+      if (pc) {
+        pc.close();
+        pc = null;
+        addDebugInfo('WebRTC连接已关闭');
+      }
+
+      // 关闭WebSocket连接
+      if (socket) {
+        socket.close();
+        socket = null;
+        addDebugInfo('WebSocket连接已关闭');
+      }
+
+      // 清理视频显示
+      remoteVideo.srcObject = null;
+      remoteVideo.style.display = 'none';
+      videoPlaceholder.style.display = 'flex';
+      videoPlaceholder.textContent = '等待加入房间...';
+
+      // 重置状态
+      reconnectAttempts = 0;
+      updateButtonStates(false);
+      joinBtn.textContent = '加入房间';
+      updateStatus('已退出房间');
+      addDebugInfo('已成功退出房间');
+    }
+
+    function connectWebSocket() {
+      socket = new WebSocket('ws://localhost:3000');
+
+      socket.addEventListener('open', () => {
+        updateStatus('WebSocket连接已建立，等待发送端...');
+        addDebugInfo('WebSocket连接已建立');
+        addDebugInfo('发送接收端标识到服务器');
+        socket.send(JSON.stringify({ type: 'receiver' }));
+        reconnectAttempts = 0; // 重置重连计数
+        updateButtonStates(true);
+        joinBtn.textContent = '加入房间';
+
+        // 初始化WebRTC连接
+        initWebRTC();
+        addDebugInfo('WebRTC连接已初始化，等待offer...');
+      });
+
+      socket.addEventListener('error', (error) => {
+        updateStatus('WebSocket连接错误');
+        addDebugInfo(`WebSocket错误: ${error.message || 'Unknown error'}`);
+        handleConnectionError();
+      });
+
+      socket.addEventListener('close', () => {
+        updateStatus('WebSocket连接已关闭');
+        addDebugInfo('WebSocket连接已关闭');
+
+        if (isConnected) {
+          // 尝试重连
+          if (reconnectAttempts < maxReconnectAttempts) {
+            reconnectAttempts++;
+            updateStatus(`连接断开，${reconnectDelay / 1000}秒后尝试重连 (${reconnectAttempts}/${maxReconnectAttempts})`);
+            addDebugInfo(`尝试重连 ${reconnectAttempts}/${maxReconnectAttempts}`);
+            reconnectTimer = setTimeout(connectWebSocket, reconnectDelay);
+          } else {
+            updateStatus('连接失败，请重新加入房间');
+            addDebugInfo('已达到最大重连次数');
+            handleConnectionError();
+          }
+        }
+      });
+
+      socket.onmessage = handleWebSocketMessage;
+    }
+
+    function handleConnectionError() {
+      updateButtonStates(false);
+      joinBtn.textContent = '加入房间';
+
+      // 清理连接
+      if (pc) {
+        pc.close();
+        pc = null;
+      }
+
+      // 清理视频显示
+      remoteVideo.srcObject = null;
+      remoteVideo.style.display = 'none';
+      videoPlaceholder.style.display = 'flex';
+      videoPlaceholder.textContent = '连接失败，请重新加入房间';
+    }
+
+    function initWebRTC() {
+      pc = new RTCPeerConnection({
+        iceServers: [
+          { urls: 'stun:stun.l.google.com:19302' },
+          { urls: 'stun:stun1.l.google.com:19302' }
+        ]
+      });
+
+      pc.ontrack = e => {
+        addDebugInfo('收到远程视频流');
+
+        if (e.streams && e.streams[0]) {
+          const stream = e.streams[0];
+          const tracks = stream.getTracks();
+
+          tracks.forEach((track, index) => {
+            addDebugInfo(`Track ${index}: ${track.kind}, enabled: ${track.enabled}, state: ${track.readyState}`);
           });
-        });
 
-        updateStatus('已连接，正在显示屏幕共享');
-        remoteVideo.srcObject = stream;
-        remoteVideo.style.display = 'block';
-        videoPlaceholder.style.display = 'none'; // 隐藏占位符
+          updateStatus('已连接，正在显示屏幕共享');
+          remoteVideo.srcObject = stream;
 
-        // 添加视频元素事件监听
-        remoteVideo.onloadedmetadata = () => {
-          console.log('视频元数据已加载');
-          console.log('视频尺寸:', remoteVideo.videoWidth, 'x', remoteVideo.videoHeight);
-          addDebugInfo(`视频元数据已加载: ${remoteVideo.videoWidth}x${remoteVideo.videoHeight}`);
-        };
+          // 确保视频显示并隐藏占位符
+          remoteVideo.style.display = 'block';
+          videoPlaceholder.style.display = 'none';
 
-        remoteVideo.oncanplay = () => {
-          console.log('视频可以播放');
-          addDebugInfo('视频可以播放');
-        };
+          // 添加视频元素事件监听
+          remoteVideo.onloadedmetadata = () => {
+            addDebugInfo(`视频元数据已加载: ${remoteVideo.videoWidth}x${remoteVideo.videoHeight}`);
+            // 强制播放
+            remoteVideo.play().catch(error => {
+              updateStatus('视频播放失败: ' + error.message);
+              addDebugInfo(`视频播放失败: ${error.message}`);
+            });
+          };
 
-        remoteVideo.onplay = () => {
-          console.log('视频开始播放');
-          addDebugInfo('视频开始播放');
-        };
+          remoteVideo.oncanplay = () => {
+            addDebugInfo('视频可以播放');
+            // 再次尝试播放
+            remoteVideo.play().catch(error => {
+              addDebugInfo(`播放失败: ${error.message}`);
+            });
+          };
 
-        remoteVideo.onerror = (error) => {
-          console.error('视频播放错误:', error);
-          updateStatus('视频播放出错');
-          addDebugInfo(`视频播放错误: ${error.message}`);
-        };
+          remoteVideo.onplay = () => {
+            addDebugInfo('视频开始播放');
+          };
 
-        // 强制播放
-        remoteVideo.play().catch(error => {
-          console.error('播放失败:', error);
-          updateStatus('视频播放失败: ' + error.message);
-          addDebugInfo(`视频播放失败: ${error.message}`);
-        });
-      } else {
-        console.error('没有接收到视频流');
-        updateStatus('错误：没有接收到视频流');
-        addDebugInfo('错误：没有接收到视频流');
-      }
-    };
+          remoteVideo.onerror = (error) => {
+            updateStatus('视频播放出错');
+            addDebugInfo(`视频播放错误: ${error.message}`);
+          };
 
-    pc.onicecandidate = e => {
-      if (e.candidate) {
-        console.log('发送ICE candidate');
-        socket.send(JSON.stringify({ type: 'candidate', candidate: e.candidate }));
-      }
-    };
+          // 立即尝试播放
+          setTimeout(() => {
+            remoteVideo.play().catch(error => {
+              updateStatus('视频播放失败: ' + error.message);
+              addDebugInfo(`视频播放失败: ${error.message}`);
+            });
+          }, 100);
 
-    pc.onconnectionstatechange = () => {
-      console.log('连接状态:', pc.connectionState);
-      if (pc.connectionState === 'connected') {
-        updateStatus('WebRTC连接已建立');
-        addDebugInfo('WebRTC连接已建立');
-      } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
-        updateStatus('连接已断开');
-        remoteVideo.style.display = 'none';
-        videoPlaceholder.style.display = 'flex'; // 显示占位符
-        addDebugInfo('连接已断开');
-      }
-    };
+        } else {
+          updateStatus('错误：没有接收到视频流');
+          addDebugInfo('错误：没有接收到视频流');
+        }
+      };
 
-    socket.onmessage = async (event) => {
+      pc.onicecandidate = e => {
+        if (e.candidate && socket) {
+          socket.send(JSON.stringify({ type: 'candidate', candidate: e.candidate }));
+          addDebugInfo('发送ICE candidate');
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        addDebugInfo(`WebRTC连接状态变化: ${pc.connectionState}`);
+        if (pc.connectionState === 'connecting') {
+          updateStatus('正在建立WebRTC连接...');
+          addDebugInfo('WebRTC开始连接');
+        } else if (pc.connectionState === 'connected') {
+          updateStatus('WebRTC连接已建立，正在接收屏幕共享');
+          addDebugInfo('WebRTC连接成功建立');
+        } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+          updateStatus('WebRTC连接已断开');
+          remoteVideo.style.display = 'none';
+          videoPlaceholder.style.display = 'flex';
+          videoPlaceholder.textContent = 'WebRTC连接已断开';
+          addDebugInfo('WebRTC连接已断开');
+        }
+      };
+    }
+
+    async function handleWebSocketMessage(event) {
       try {
         let data;
-
-        console.log('收到消息类型:', typeof event.data);
-        console.log('消息内容:', event.data);
 
         // 处理不同类型的消息数据
         if (typeof event.data === 'string') {
@@ -208,38 +385,46 @@
           // 如果收到ArrayBuffer，转换为字符串
           data = new TextDecoder().decode(event.data);
         } else {
-          console.error('未知的消息类型:', typeof event.data, event.data);
           updateStatus('收到未知类型的消息: ' + typeof event.data);
           addDebugInfo(`收到未知类型的消息: ${typeof event.data}`);
           return;
         }
 
-        console.log('解析前的数据:', data);
         const msg = JSON.parse(data);
-        console.log('解析后的消息:', msg.type);
+        addDebugInfo(`收到消息: ${msg.type}`);
+
+        if (!pc) {
+          addDebugInfo('WebRTC连接未初始化，忽略消息');
+          return;
+        }
 
         if (msg.type === 'offer') {
           updateStatus('收到Offer，正在建立连接...');
           addDebugInfo('收到Offer，正在建立连接...');
+          addDebugInfo('设置远程描述...');
           await pc.setRemoteDescription(new RTCSessionDescription(msg));
+          addDebugInfo('创建Answer...');
           const answer = await pc.createAnswer();
           await pc.setLocalDescription(answer);
+          addDebugInfo('发送Answer到发送端');
           socket.send(JSON.stringify(pc.localDescription));
-          console.log('发送Answer');
-          addDebugInfo('发送Answer');
+          addDebugInfo('Answer发送完成，等待连接建立...');
         } else if (msg.type === 'candidate') {
           await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
-          console.log('添加ICE candidate');
           addDebugInfo('添加ICE candidate');
         }
       } catch (error) {
-        console.error('处理消息时出错:', error);
-        console.error('错误消息数据类型:', typeof event.data);
-        console.error('错误消息数据:', event.data);
         updateStatus('连接出错: ' + error.message);
         addDebugInfo(`连接出错: ${error.message}`);
       }
-    };
+    }
+
+    // 页面卸载时清理连接
+    window.addEventListener('beforeunload', () => {
+      if (isConnected) {
+        leaveRoom();
+      }
+    });
   </script>
 </body>
 
