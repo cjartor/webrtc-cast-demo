@@ -4,37 +4,154 @@
 <head>
   <meta charset="utf-8">
   <title>Sender - WebRTC Screen Share</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      margin: 0;
+      padding: 0;
+      color: #333;
+      overflow-x: hidden;
+    }
+
+    .container {
+      background: rgba(255, 255, 255, 0.95);
+      backdrop-filter: blur(10px);
+      border-radius: 20px;
+      padding: 40px;
+      box-shadow: 0 20px 40px rgba(0, 0, 0, 0.1);
+      text-align: center;
+      width: 100%;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    h2 {
+      color: #2c3e50;
+      margin-bottom: 30px;
+      font-size: 28px;
+      font-weight: 600;
+    }
+
+    .button-container {
+      text-align: center;
+      margin: 20px auto;
+    }
+
+    .btn {
+      padding: 10px 20px;
+      margin: 0 10px;
+      font-size: 16px;
+      border: none;
+      border-radius: 5px;
+      cursor: pointer;
+      transition: background-color 0.3s;
+    }
+
+    .btn-start {
+      background-color: #28a745;
+      color: white;
+    }
+
+    .btn-start:hover:not(:disabled) {
+      background-color: #218838;
+    }
+
+    .btn-stop {
+      background-color: #dc3545;
+      color: white;
+    }
+
+    .btn-stop:hover:not(:disabled) {
+      background-color: #c82333;
+    }
+
+    .btn:disabled {
+      background-color: #6c757d;
+      cursor: not-allowed;
+      opacity: 0.6;
+    }
+
+    #localVideo {
+      width: 100%;
+    }
+
+
+
+    @media (max-width: 768px) {
+      .container {
+        padding: 20px;
+        border-radius: 0;
+      }
+
+      h2 {
+        font-size: 24px;
+      }
+
+      .btn {
+        display: block;
+        margin: 10px auto;
+        width: 200px;
+      }
+
+      #localVideo {
+        max-width: 100%;
+      }
+    }
+
+    .connection-status {
+      margin: 20px auto;
+      padding: 10px 20px;
+      border-radius: 25px;
+      font-size: 14px;
+      font-weight: 500;
+    }
+  </style>
 </head>
 
 <body>
-  <h2>Sender (共享屏幕)</h2>
-  <div id="status">正在初始化...</div>
-  <button id="startBtn" onclick="start()" style="display: none;">开始屏幕共享</button>
-  <button id="stopBtn" onclick="stop()" style="display: none;">停止共享</button>
-  <video id="localVideo" autoplay muted playsinline style="width: 80%; border: 1px solid #000; display: none;"></video>
+  <div class="container">
+    <h2>Sender (共享屏幕)</h2>
+
+    <div class="connection-status" id="connectionStatus">
+      等待连接到服务器...
+    </div>
+
+    <div class="button-container">
+      <button id="startBtn" class="btn btn-start" onclick="start()" style="display: none;">开始屏幕共享</button>
+      <button id="stopBtn" class="btn btn-stop" onclick="stop()" style="display: none;">停止共享</button>
+    </div>
+
+    <video id="localVideo" autoplay muted playsinline style="display: none;"></video>
+  </div>
 
   <script>
-    const statusDiv = document.getElementById('status');
     const localVideo = document.getElementById('localVideo');
     const startBtn = document.getElementById('startBtn');
     const stopBtn = document.getElementById('stopBtn');
+    const connectionStatus = document.getElementById('connectionStatus');
 
     let stream = null;
-
-    function updateStatus(message) {
-      statusDiv.textContent = message;
-    }
 
     const socket = new WebSocket('ws://localhost:3000');
 
     socket.addEventListener('open', () => {
-      updateStatus('WebSocket连接已建立');
+      console.log('WebSocket连接已建立');
       socket.send(JSON.stringify({ type: 'sender' }));
       startBtn.style.display = 'block';
+      connectionStatus.textContent = '已连接到服务器';
     });
 
     socket.addEventListener('error', (error) => {
-      updateStatus('WebSocket连接错误');
+      console.log('WebSocket连接错误');
+      connectionStatus.textContent = '连接到服务器失败';
     });
 
     let pc = null;
@@ -58,9 +175,11 @@
       pc.onconnectionstatechange = () => {
         console.log('连接状态变化:', pc.connectionState);
         if (pc.connectionState === 'connected') {
-          updateStatus('WebRTC连接已建立，正在共享屏幕');
+          console.log('WebRTC连接已建立，正在共享屏幕');
+          connectionStatus.textContent = 'WebRTC连接已建立，正在共享屏幕';
         } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
-          updateStatus('连接已断开');
+          console.log('连接已断开');
+          connectionStatus.textContent = '连接已断开';
         }
       };
 
@@ -85,7 +204,7 @@
           data = new TextDecoder().decode(event.data);
         } else {
           console.log('收到未知类型的消息: ' + typeof event.data);
-          updateStatus('收到未知类型的消息: ' + typeof event.data);
+          console.log('收到未知类型的消息: ' + typeof event.data);
           return;
         }
 
@@ -95,25 +214,28 @@
         if (msg.type === 'answer') {
           console.log('收到answer，设置远程描述');
           await pc.setRemoteDescription(new RTCSessionDescription(msg));
-          updateStatus('连接已建立，正在共享屏幕');
+          console.log('连接已建立，正在共享屏幕');
           console.log('Answer处理完成，连接状态:', pc.connectionState);
+          connectionStatus.textContent = '接收端已连接，正在共享屏幕';
         } else if (msg.type === 'candidate') {
           console.log('收到ICE candidate');
           await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
         } else if (msg.type === 'resend_offer') {
           // 接收端重新连接，需要重新发送offer
           console.log('收到重新发送offer请求，当前连接状态:', pc.connectionState, '是否有流:', !!stream);
-          updateStatus('新的接收端加入，正在重新建立连接...');
+          console.log('新的接收端加入，正在重新建立连接...');
+          connectionStatus.textContent = '新的接收端加入，正在重新建立连接...';
           if (stream) {
             await resendOffer();
           } else {
             console.log('没有可用的流，无法重新发送offer');
-            updateStatus('没有可用的流，请先开始屏幕共享');
+            console.log('没有可用的流，请先开始屏幕共享');
+            connectionStatus.textContent = '没有可用的流，请先开始屏幕共享';
           }
         }
       } catch (error) {
         console.error('消息处理错误:', error);
-        updateStatus('连接出错: ' + error.message);
+        console.log('连接出错: ' + error.message);
       }
     };
 
@@ -148,16 +270,18 @@
         console.log('发送offer到接收端...');
         socket.send(JSON.stringify(pc.localDescription));
         console.log('重新发送offer完成，offer内容:', pc.localDescription);
-        updateStatus('重新连接中，等待接收端响应...');
+        console.log('重新连接中，等待接收端响应...');
+        connectionStatus.textContent = '重新连接中，等待接收端响应...';
       } catch (error) {
         console.error('重新连接失败:', error);
-        updateStatus('重新连接失败: ' + error.message);
+        console.log('重新连接失败: ' + error.message);
+        connectionStatus.textContent = '重新连接失败: ' + error.message;
       }
     }
 
     async function start() {
       try {
-        updateStatus('请选择要共享的屏幕...');
+        console.log('请选择要共享的屏幕...');
         stream = await navigator.mediaDevices.getDisplayMedia({
           video: {
             width: { ideal: 1920 },
@@ -174,6 +298,8 @@
 
         // 监听屏幕共享结束事件
         stream.getVideoTracks()[0].addEventListener('ended', () => {
+          console.log('用户结束了屏幕共享');
+          connectionStatus.textContent = '用户结束了屏幕共享';
           stop();
         });
 
@@ -197,11 +323,13 @@
         // 通知服务器开始共享
         socket.send(JSON.stringify({ type: 'sender_sharing_started' }));
 
-        updateStatus('等待接收端连接...');
+        console.log('等待接收端连接...');
+        connectionStatus.textContent = '正在共享屏幕，等待接收端连接...';
 
       } catch (error) {
-        updateStatus('屏幕共享失败: ' + error.message);
+        console.log('屏幕共享失败: ' + error.message);
         startBtn.style.display = 'block';
+        connectionStatus.textContent = '屏幕共享失败: ' + error.message;
       }
     }
 
@@ -213,7 +341,9 @@
       localVideo.style.display = 'none';
       startBtn.style.display = 'block';
       stopBtn.style.display = 'none';
-      updateStatus('屏幕共享已停止');
+      console.log('屏幕共享已停止');
+
+      connectionStatus.textContent = '屏幕共享已停止';
 
       // 通知服务器停止共享
       socket.send(JSON.stringify({ type: 'sender_sharing_stopped' }));

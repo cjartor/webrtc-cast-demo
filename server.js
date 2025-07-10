@@ -21,7 +21,7 @@ wss.on('connection', ws => {
   ws.on('message', message => {
     try {
       const msg = JSON.parse(message);
-      console.log('Received message:', msg.type);
+      console.log('Received message:', msg.type, ws.role);
 
       if (msg.type === 'sender') {
         sender = ws;
