@@ -83,7 +83,56 @@
       width: 100%;
     }
 
+    .receiver-count {
+      margin: 15px auto;
+      padding: 10px 20px;
+      background-color: #e8f4f8;
+      border: 1px solid #bee5eb;
+      border-radius: 25px;
+      font-size: 16px;
+      font-weight: 500;
+      color: #0c5460;
+      max-width: 300px;
+    }
 
+    .receiver-list {
+      margin: 20px auto;
+      max-width: 400px;
+      text-align: left;
+    }
+
+    .receiver-item {
+      padding: 8px 15px;
+      margin: 5px 0;
+      background-color: #f8f9fa;
+      border: 1px solid #dee2e6;
+      border-radius: 15px;
+      font-size: 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .receiver-status {
+      font-size: 12px;
+      padding: 2px 8px;
+      border-radius: 10px;
+    }
+
+    .status-connected {
+      background-color: #d4edda;
+      color: #155724;
+    }
+
+    .status-connecting {
+      background-color: #fff3cd;
+      color: #856404;
+    }
+
+    .status-disconnected {
+      background-color: #f8d7da;
+      color: #721c24;
+    }
 
     @media (max-width: 768px) {
       .container {
@@ -124,9 +173,18 @@
       等待连接到服务器...
     </div>
 
+    <div class="receiver-count" id="receiverCount" style="display: none;">
+      连接的接收者: 0
+    </div>
+
     <div class="button-container">
       <button id="startBtn" class="btn btn-start" onclick="start()" style="display: none;">开始屏幕共享</button>
       <button id="stopBtn" class="btn btn-stop" onclick="stop()" style="display: none;">停止共享</button>
+    </div>
+
+    <div class="receiver-list" id="receiverList" style="display: none;">
+      <h3 style="text-align: center; margin-bottom: 15px; color: #2c3e50;">接收者列表</h3>
+      <div id="receiverItems"></div>
     </div>
 
     <video id="localVideo" autoplay muted playsinline style="display: none;"></video>
@@ -137,8 +195,13 @@
     const startBtn = document.getElementById('startBtn');
     const stopBtn = document.getElementById('stopBtn');
     const connectionStatus = document.getElementById('connectionStatus');
+    const receiverCount = document.getElementById('receiverCount');
+    const receiverList = document.getElementById('receiverList');
+    const receiverItems = document.getElementById('receiverItems');
 
     let stream = null;
+    let peerConnections = new Map(); // 存储多个RTCPeerConnection，key为receiverId
+    let receiverStates = new Map(); // 存储每个接收者的连接状态
 
     const socket = new WebSocket('ws://localhost:3000');
 
@@ -154,11 +217,9 @@
       connectionStatus.textContent = '连接到服务器失败';
     });
 
-    let pc = null;
-
-    // 初始化RTCPeerConnection的函数
-    function initPeerConnection() {
-      pc = new RTCPeerConnection({
+    // 创建RTCPeerConnection的函数
+    function createPeerConnection(receiverId) {
+      const pc = new RTCPeerConnection({
         // iceServers: [
         //   { urls: 'stun:stun.l.google.com:19302' },
         //   { urls: 'stun:stun1.l.google.com:19302' }
@@ -167,27 +228,124 @@
 
       pc.onicecandidate = e => {
         if (e.candidate) {
-          socket.send(JSON.stringify({ type: 'candidate', candidate: e.candidate }));
-          console.log('发送ICE candidate');
+          socket.send(JSON.stringify({
+            type: 'candidate',
+            candidate: e.candidate,
+            receiverId: receiverId
+          }));
+          console.log(`发送ICE candidate到接收者 ${receiverId}`);
         }
       };
 
       pc.onconnectionstatechange = () => {
-        console.log('连接状态变化:', pc.connectionState);
+        console.log(`接收者 ${receiverId} 连接状态变化:`, pc.connectionState);
+        updateReceiverState(receiverId, pc.connectionState);
+
         if (pc.connectionState === 'connected') {
-          console.log('WebRTC连接已建立，正在共享屏幕');
-          connectionStatus.textContent = 'WebRTC连接已建立，正在共享屏幕';
+          console.log(`WebRTC连接已建立，正在向接收者 ${receiverId} 共享屏幕`);
         } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
-          console.log('连接已断开');
-          connectionStatus.textContent = '连接已断开';
+          console.log(`与接收者 ${receiverId} 的连接已断开`);
         }
+
+        updateConnectionStatus();
       };
 
-      console.log('RTCPeerConnection已初始化');
+      return pc;
     }
 
-    // 初始化连接
-    initPeerConnection();
+    // 更新接收者状态
+    function updateReceiverState(receiverId, connectionState) {
+      let status = 'disconnected';
+      if (connectionState === 'connected') {
+        status = 'connected';
+      } else if (connectionState === 'connecting' || connectionState === 'new') {
+        status = 'connecting';
+      }
+
+      receiverStates.set(receiverId, status);
+      updateReceiverList();
+    }
+
+    // 更新接收者列表显示
+    function updateReceiverList() {
+      if (receiverStates.size === 0) {
+        receiverList.style.display = 'none';
+        return;
+      }
+
+      receiverList.style.display = 'block';
+      receiverItems.innerHTML = '';
+
+      receiverStates.forEach((status, receiverId) => {
+        const item = document.createElement('div');
+        item.className = 'receiver-item';
+
+        const statusClass = `status-${status}`;
+        const statusText = status === 'connected' ? '已连接' :
+          status === 'connecting' ? '连接中' : '已断开';
+
+        item.innerHTML = `
+          <span>接收者 ${receiverId}</span>
+          <span class="receiver-status ${statusClass}">${statusText}</span>
+        `;
+
+        receiverItems.appendChild(item);
+      });
+    }
+
+    // 更新连接状态显示
+    function updateConnectionStatus() {
+      const connectedCount = Array.from(receiverStates.values())
+        .filter(status => status === 'connected').length;
+      const totalCount = receiverStates.size;
+
+      if (totalCount === 0) {
+        connectionStatus.textContent = stream ? '正在共享屏幕，等待接收者连接...' : '已连接到服务器';
+      } else {
+        connectionStatus.textContent = `正在共享屏幕，${connectedCount}/${totalCount} 个接收者已连接`;
+      }
+    }
+
+    // 为新接收者创建连接
+    async function createConnectionForReceiver(receiverId) {
+      if (!stream) {
+        console.log(`没有可用的流，无法为接收者 ${receiverId} 创建连接`);
+        return;
+      }
+
+      console.log(`为接收者 ${receiverId} 创建新连接...`);
+
+      // 如果已存在连接，先关闭
+      if (peerConnections.has(receiverId)) {
+        peerConnections.get(receiverId).close();
+      }
+
+      const pc = createPeerConnection(receiverId);
+      peerConnections.set(receiverId, pc);
+
+      // 添加tracks到新的PeerConnection
+      stream.getTracks().forEach(track => {
+        pc.addTrack(track, stream);
+        console.log(`为接收者 ${receiverId} 添加track:`, track.kind);
+      });
+
+      try {
+        // 创建并发送offer
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+
+        socket.send(JSON.stringify({
+          type: 'offer',
+          sdp: pc.localDescription.sdp,
+          receiverId: receiverId
+        }));
+
+        console.log(`向接收者 ${receiverId} 发送offer`);
+        updateReceiverState(receiverId, 'connecting');
+      } catch (error) {
+        console.error(`为接收者 ${receiverId} 创建连接失败:`, error);
+      }
+    }
 
     socket.onmessage = async (event) => {
       try {
@@ -197,85 +355,97 @@
         if (typeof event.data === 'string') {
           data = event.data;
         } else if (event.data instanceof Blob) {
-          // 如果收到Blob，转换为文本
           data = await event.data.text();
         } else if (event.data instanceof ArrayBuffer) {
-          // 如果收到ArrayBuffer，转换为字符串
           data = new TextDecoder().decode(event.data);
         } else {
-          console.log('收到未知类型的消息: ' + typeof event.data);
           console.log('收到未知类型的消息: ' + typeof event.data);
           return;
         }
 
         const msg = JSON.parse(data);
-        console.log('收到消息:', msg.type);
+        console.log('收到消息:', msg.type, msg.receiverId || '');
 
         if (msg.type === 'answer') {
-          console.log('收到answer，设置远程描述');
-          await pc.setRemoteDescription(new RTCSessionDescription(msg));
-          console.log('连接已建立，正在共享屏幕');
-          console.log('Answer处理完成，连接状态:', pc.connectionState);
-          connectionStatus.textContent = '接收端已连接，正在共享屏幕';
-        } else if (msg.type === 'candidate') {
-          console.log('收到ICE candidate');
-          await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
-        } else if (msg.type === 'resend_offer') {
-          // 接收端重新连接，需要重新发送offer
-          console.log('收到重新发送offer请求，当前连接状态:', pc.connectionState, '是否有流:', !!stream);
-          console.log('新的接收端加入，正在重新建立连接...');
-          connectionStatus.textContent = '新的接收端加入，正在重新建立连接...';
-          if (stream) {
-            await resendOffer();
+          const receiverId = msg.receiverId;
+          const pc = peerConnections.get(receiverId);
+
+          if (pc) {
+            console.log(`收到接收者 ${receiverId} 的answer，设置远程描述`);
+            await pc.setRemoteDescription(new RTCSessionDescription({
+              type: 'answer',
+              sdp: msg.sdp
+            }));
+            console.log(`与接收者 ${receiverId} 的连接已建立`);
           } else {
-            console.log('没有可用的流，无法重新发送offer');
-            console.log('没有可用的流，请先开始屏幕共享');
-            connectionStatus.textContent = '没有可用的流，请先开始屏幕共享';
+            console.log(`接收者 ${receiverId} 的连接不存在`);
           }
+
+        } else if (msg.type === 'candidate') {
+          const receiverId = msg.receiverId;
+          const pc = peerConnections.get(receiverId);
+
+          if (pc) {
+            console.log(`收到接收者 ${receiverId} 的ICE candidate`);
+            await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+          } else {
+            console.log(`接收者 ${receiverId} 的连接不存在，无法添加candidate`);
+          }
+
+        } else if (msg.type === 'new_receiver') {
+          const receiverId = msg.receiverId;
+          console.log(`新接收者 ${receiverId} 加入，总数: ${msg.count}`);
+
+          // 更新接收者计数
+          updateReceiverCount(msg.count);
+
+          // 如果正在共享屏幕，为新接收者创建连接
+          if (stream) {
+            await createConnectionForReceiver(receiverId);
+          } else {
+            // 如果还没开始共享，只添加到状态中
+            updateReceiverState(receiverId, 'disconnected');
+          }
+
+        } else if (msg.type === 'receiver_disconnected') {
+          const receiverId = msg.receiverId;
+          console.log(`接收者 ${receiverId} 断开连接，剩余: ${msg.count}`);
+
+          // 关闭对应的连接
+          if (peerConnections.has(receiverId)) {
+            peerConnections.get(receiverId).close();
+            peerConnections.delete(receiverId);
+          }
+
+          // 移除状态
+          receiverStates.delete(receiverId);
+
+          // 更新显示
+          updateReceiverCount(msg.count);
+          updateReceiverList();
+          updateConnectionStatus();
+
+        } else if (msg.type === 'receiver_count_update') {
+          updateReceiverCount(msg.count);
+
+        } else if (msg.type === 'create_connection_for_receiver') {
+          // 为特定接收者创建连接
+          await createConnectionForReceiver(msg.receiverId);
         }
+
       } catch (error) {
         console.error('消息处理错误:', error);
         console.log('连接出错: ' + error.message);
       }
     };
 
-
-
-    // 重新发送offer的函数
-    async function resendOffer() {
-      try {
-        console.log('开始重新发送offer...');
-
-        // 关闭旧的连接
-        if (pc) {
-          pc.close();
-          console.log('旧连接已关闭');
-        }
-
-        // 重新初始化PeerConnection
-        initPeerConnection();
-
-        // 重新添加tracks
-        if (stream) {
-          stream.getTracks().forEach(track => {
-            pc.addTrack(track, stream);
-            console.log('重新添加track:', track.kind);
-          });
-        }
-
-        // 创建并发送新的offer
-        console.log('创建新的offer...');
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        console.log('发送offer到接收端...');
-        socket.send(JSON.stringify(pc.localDescription));
-        console.log('重新发送offer完成，offer内容:', pc.localDescription);
-        console.log('重新连接中，等待接收端响应...');
-        connectionStatus.textContent = '重新连接中，等待接收端响应...';
-      } catch (error) {
-        console.error('重新连接失败:', error);
-        console.log('重新连接失败: ' + error.message);
-        connectionStatus.textContent = '重新连接失败: ' + error.message;
+    // 更新接收者计数显示
+    function updateReceiverCount(count) {
+      if (count > 0) {
+        receiverCount.style.display = 'block';
+        receiverCount.textContent = `连接的接收者: ${count}`;
+      } else {
+        receiverCount.style.display = 'none';
       }
     }
 
@@ -299,32 +469,20 @@
         // 监听屏幕共享结束事件
         stream.getVideoTracks()[0].addEventListener('ended', () => {
           console.log('用户结束了屏幕共享');
-          connectionStatus.textContent = '用户结束了屏幕共享';
           stop();
         });
 
-        // 清除之前的tracks
-        pc.getSenders().forEach(sender => {
-          if (sender.track) {
-            pc.removeTrack(sender);
-          }
-        });
-
-        // 添加tracks到PeerConnection
-        stream.getTracks().forEach((track, index) => {
-          const sender = pc.addTrack(track, stream);
-        });
-
-        const offer = await pc.createOffer();
-
-        await pc.setLocalDescription(offer);
-        socket.send(JSON.stringify(pc.localDescription));
+        // 为现有的接收者创建连接
+        const receiverIds = Array.from(receiverStates.keys());
+        for (const receiverId of receiverIds) {
+          await createConnectionForReceiver(receiverId);
+        }
 
         // 通知服务器开始共享
         socket.send(JSON.stringify({ type: 'sender_sharing_started' }));
 
-        console.log('等待接收端连接...');
-        connectionStatus.textContent = '正在共享屏幕，等待接收端连接...';
+        console.log('开始共享屏幕...');
+        updateConnectionStatus();
 
       } catch (error) {
         console.log('屏幕共享失败: ' + error.message);
@@ -338,19 +496,29 @@
         stream.getTracks().forEach(track => track.stop());
         stream = null;
       }
+
       localVideo.style.display = 'none';
       startBtn.style.display = 'block';
       stopBtn.style.display = 'none';
-      console.log('屏幕共享已停止');
 
-      connectionStatus.textContent = '屏幕共享已停止';
+      console.log('屏幕共享已停止');
 
       // 通知服务器停止共享
       socket.send(JSON.stringify({ type: 'sender_sharing_stopped' }));
 
-      // 关闭PeerConnection
-      pc.close();
-      location.reload(); // 重新加载页面以重置连接
+      // 关闭所有PeerConnection
+      peerConnections.forEach((pc, receiverId) => {
+        pc.close();
+        console.log(`关闭与接收者 ${receiverId} 的连接`);
+      });
+      peerConnections.clear();
+
+      // 重置所有接收者状态为断开
+      receiverStates.forEach((status, receiverId) => {
+        updateReceiverState(receiverId, 'disconnected');
+      });
+
+      updateConnectionStatus();
     }
   </script>
 </body>

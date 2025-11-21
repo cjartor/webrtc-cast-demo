@@ -105,6 +105,11 @@
 <body>
   <h2>Receiver (接收投屏)</h2>
 
+  <div class="receiver-info" id="receiverInfo"
+    style="display: none; padding: 10px; margin: 10px 0; background-color: #d1ecf1; border: 1px solid #bee5eb; border-radius: 4px; font-size: 16px; font-weight: 500; text-align: center; color: #0c5460;">
+    接收者 ID: <span id="receiverId">--</span>
+  </div>
+
   <div class="control-buttons">
     <button id="joinBtn" class="join-btn" onclick="joinRoom()">加入房间</button>
     <button id="leaveBtn" class="leave-btn" onclick="leaveRoom()" disabled>退出房间</button>
@@ -118,11 +123,17 @@
     </div>
   </div>
 
+  <div id="status" style="display: none;">
+    连接状态: 等待连接
+  </div>
+
 
   <script>
     const statusDiv = document.getElementById('status');
     const remoteVideo = document.getElementById('remoteVideo');
     const videoPlaceholder = document.getElementById('videoPlaceholder');
+    const receiverInfo = document.getElementById('receiverInfo');
+    const receiverIdSpan = document.getElementById('receiverId');
 
     const joinBtn = document.getElementById('joinBtn');
     const leaveBtn = document.getElementById('leaveBtn');
@@ -132,6 +143,9 @@
     let reconnectAttempts = 0;
     let isConnected = false;
     let reconnectTimer = null;
+    let myReceiverId = null;
+    let pendingCandidates = []; // 缓存早期到达的ICE候选者
+    let remoteDescriptionSet = false; // 跟踪远程描述是否已设置
     const maxReconnectAttempts = 5;
     const reconnectDelay = 2000; // 2秒
 
@@ -141,12 +155,35 @@
       isConnected = connected;
     }
 
+    function updateStatus(message) {
+      statusDiv.style.display = 'block';
+      statusDiv.innerHTML = `连接状态: ${message}`;
+      console.log(message);
+    }
+
+    // 添加缓存的ICE候选者
+    async function addPendingCandidates() {
+      if (pendingCandidates.length > 0 && pc && remoteDescriptionSet) {
+        console.log(`添加 ${pendingCandidates.length} 个缓存的ICE候选者`);
+        for (const candidate of pendingCandidates) {
+          try {
+            await pc.addIceCandidate(new RTCIceCandidate(candidate));
+            console.log('成功添加缓存的ICE候选者');
+          } catch (error) {
+            console.error('添加缓存的ICE候选者失败:', error);
+          }
+        }
+        pendingCandidates = []; // 清空缓存
+      }
+    }
+
     function joinRoom() {
       if (isConnected) return;
 
       console.log('正在连接...');
       updateButtonStates(false); // 连接中状态，两个按钮都禁用
       joinBtn.textContent = '连接中...';
+      updateStatus('正在连接到服务器...');
 
       connectWebSocket();
     }
@@ -154,7 +191,7 @@
     function leaveRoom() {
       if (!isConnected) return;
 
-      console.log('正在断开连接...');
+      updateStatus('正在断开连接...');
 
       // 清除重连定时器
       if (reconnectTimer) {
@@ -174,14 +211,19 @@
         socket = null;
       }
 
-      // 清理视频显示
+      // 清理显示
       remoteVideo.srcObject = null;
       remoteVideo.style.display = 'none';
       videoPlaceholder.style.display = 'flex';
       videoPlaceholder.textContent = '等待加入房间...';
+      receiverInfo.style.display = 'none';
+      statusDiv.style.display = 'none';
 
       // 重置状态
       reconnectAttempts = 0;
+      myReceiverId = null;
+      pendingCandidates = [];
+      remoteDescriptionSet = false;
       updateButtonStates(false);
       joinBtn.textContent = '加入房间';
       console.log('已退出房间');
@@ -196,27 +238,29 @@
         reconnectAttempts = 0; // 重置重连计数
         updateButtonStates(true);
         joinBtn.textContent = '加入房间';
+        updateStatus('已连接到服务器，等待分配ID...');
 
         // 初始化WebRTC连接
         initWebRTC();
       });
 
       socket.addEventListener('error', (error) => {
-        console.log('WebSocket连接错误');
+        updateStatus('WebSocket连接错误');
         handleConnectionError();
       });
 
       socket.addEventListener('close', () => {
-        console.log('WebSocket连接已关闭');
+        updateStatus('WebSocket连接已关闭');
 
         if (isConnected) {
           // 尝试重连
           if (reconnectAttempts < maxReconnectAttempts) {
             reconnectAttempts++;
-            console.log(`连接断开，${reconnectDelay / 1000}秒后尝试重连 (${reconnectAttempts}/${maxReconnectAttempts})`);
+            const message = `连接断开，${reconnectDelay / 1000}秒后尝试重连 (${reconnectAttempts}/${maxReconnectAttempts})`;
+            updateStatus(message);
             reconnectTimer = setTimeout(connectWebSocket, reconnectDelay);
           } else {
-            console.log('连接失败，请重新加入房间');
+            updateStatus('重连失败，请重新加入房间');
             handleConnectionError();
           }
         }
@@ -235,11 +279,16 @@
         pc = null;
       }
 
-      // 清理视频显示
+      // 清理显示
       remoteVideo.srcObject = null;
       remoteVideo.style.display = 'none';
       videoPlaceholder.style.display = 'flex';
       videoPlaceholder.textContent = '连接失败，请重新加入房间';
+      receiverInfo.style.display = 'none';
+      myReceiverId = null;
+      pendingCandidates = [];
+      remoteDescriptionSet = false;
+      updateStatus('连接失败');
     }
 
     function initWebRTC() {
@@ -250,11 +299,15 @@
         // ]
       });
 
+      // 重置状态
+      pendingCandidates = [];
+      remoteDescriptionSet = false;
+
       pc.ontrack = e => {
         if (e.streams && e.streams[0]) {
           const stream = e.streams[0];
 
-          console.log('已连接，正在显示屏幕共享');
+          updateStatus('已连接，正在显示屏幕共享');
           remoteVideo.srcObject = stream;
 
           // 确保视频显示并隐藏占位符
@@ -264,31 +317,44 @@
           // 立即尝试播放
           setTimeout(() => {
             remoteVideo.play().catch(error => {
-              console.log('视频播放失败: ' + error.message);
+              updateStatus('视频播放失败: ' + error.message);
             });
           }, 100);
 
         } else {
-          console.log('错误：没有接收到视频流');
+          updateStatus('错误：没有接收到视频流');
         }
       };
 
       pc.onicecandidate = e => {
         if (e.candidate && socket) {
-          socket.send(JSON.stringify({ type: 'candidate', candidate: e.candidate }));
+          socket.send(JSON.stringify({
+            type: 'candidate',
+            candidate: e.candidate
+            // receiverId 会在服务器端自动添加
+          }));
+          console.log('发送ICE candidate到发送端');
         }
       };
 
       pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'connecting') {
-          console.log('正在建立WebRTC连接...');
-        } else if (pc.connectionState === 'connected') {
-          console.log('WebRTC连接已建立，正在接收屏幕共享');
-        } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
-          console.log('WebRTC连接已断开');
+        const state = pc.connectionState;
+        console.log('WebRTC连接状态变化:', state);
+
+        if (state === 'connecting') {
+          updateStatus('正在建立WebRTC连接...');
+        } else if (state === 'connected') {
+          updateStatus('WebRTC连接已建立，正在接收屏幕共享');
+        } else if (state === 'disconnected') {
+          updateStatus('WebRTC连接已断开');
           remoteVideo.style.display = 'none';
           videoPlaceholder.style.display = 'flex';
-          videoPlaceholder.textContent = 'WebRTC连接已断开';
+          videoPlaceholder.textContent = 'WebRTC连接已断开，等待重连...';
+        } else if (state === 'failed') {
+          updateStatus('WebRTC连接失败');
+          remoteVideo.style.display = 'none';
+          videoPlaceholder.style.display = 'flex';
+          videoPlaceholder.textContent = 'WebRTC连接失败';
         }
       };
     }
@@ -313,29 +379,89 @@
 
         const msg = JSON.parse(data);
 
-        if (!pc) {
+        console.log('收到消息:', msg.type, msg.receiverId || '');
+
+        if (msg.type === 'receiver_id') {
+          // 服务器分配的接收者ID
+          myReceiverId = msg.receiverId;
+          receiverIdSpan.textContent = myReceiverId;
+          receiverInfo.style.display = 'block';
+          updateStatus(`已分配接收者ID: ${myReceiverId}，等待发送端...`);
+
+        } else if (!pc && msg.type !== 'sender_stopped' && msg.type !== 'sender_disconnected') {
+          console.log('WebRTC连接未初始化，忽略消息:', msg.type);
           return;
         }
 
         if (msg.type === 'offer') {
-          console.log('收到Offer，正在建立连接...');
-          await pc.setRemoteDescription(new RTCSessionDescription(msg));
-          const answer = await pc.createAnswer();
-          await pc.setLocalDescription(answer);
-          socket.send(JSON.stringify(pc.localDescription));
+          updateStatus('收到发送端的Offer，正在建立连接...');
+
+          try {
+            await pc.setRemoteDescription(new RTCSessionDescription({
+              type: 'offer',
+              sdp: msg.sdp
+            }));
+            remoteDescriptionSet = true;
+            console.log('远程描述设置成功');
+
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+
+            // 发送answer，服务器会自动添加receiverId
+            socket.send(JSON.stringify({
+              type: 'answer',
+              sdp: pc.localDescription.sdp
+            }));
+            console.log('已发送Answer到发送端');
+
+            // 设置远程描述后，添加缓存的ICE候选者
+            await addPendingCandidates();
+
+          } catch (error) {
+            updateStatus('处理Offer失败: ' + error.message);
+          }
+
         } else if (msg.type === 'candidate') {
-          console.log('收到Candidate，正在添加ICE候选者...');
-          await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+          console.log('收到ICE candidate');
+
+          if (remoteDescriptionSet && pc) {
+            // 远程描述已设置，直接添加候选者
+            try {
+              await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+              console.log('成功添加ICE候选者');
+            } catch (error) {
+              updateStatus('添加ICE候选者失败，但连接可能仍会成功', error);
+            }
+          } else {
+            // 远程描述未设置，缓存候选者
+            pendingCandidates.push(msg.candidate);
+            console.log(`缓存ICE候选者，当前缓存数量: ${pendingCandidates.length}`);
+          }
+
         } else if (msg.type === 'sender_stopped') {
-          console.log('发送端已停止共享，自动断开连接');
+          updateStatus('发送端已停止共享，1秒后自动断开连接');
+
+          // 清理视频显示
+          remoteVideo.style.display = 'none';
+          videoPlaceholder.style.display = 'flex';
+          videoPlaceholder.textContent = '发送端已停止共享';
 
           // 自动断开连接
           setTimeout(() => {
             leaveRoom();
           }, 1000); // 1秒后自动断开，给用户时间看到提示
+
+        } else if (msg.type === 'sender_disconnected') {
+          updateStatus('发送端已断开连接，等待重新连接...');
+
+          // 清理视频显示
+          remoteVideo.style.display = 'none';
+          videoPlaceholder.style.display = 'flex';
+          videoPlaceholder.textContent = '发送端已断开连接，等待重新连接...';
         }
+
       } catch (error) {
-        console.log('连接出错: ' + error.message);
+        updateStatus('消息处理错误: ' + error.message);
       }
     }
 
