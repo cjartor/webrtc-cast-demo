@@ -458,7 +458,9 @@
             height: { ideal: 1080 },
             frameRate: { ideal: 30 }
           },
-          audio: false
+          audio: false,
+          selfBrowserSurface: 'include',
+          // preferCurrentTab: true, // 试验属性，会套娃
         });
 
         localVideo.srcObject = stream;
