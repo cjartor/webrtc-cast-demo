@@ -116,7 +116,7 @@
   </div>
 
   <div class="video-container">
-    <video id="remoteVideo" autoplay playsinline muted controls style="display: none;"></video>
+    <video id="remoteVideo" autoplay playsinline controls style="display: none;"></video>
     <div id="videoPlaceholder"
       style="width: 90%; max-width: 1200px; height: 400px; border: 2px dashed #ccc; border-radius: 8px; display: flex; align-items: center; justify-content: center; background-color: #f8f9fa; color: #6c757d; font-size: 18px;">
       等待加入房间...
@@ -304,24 +304,39 @@
       remoteDescriptionSet = false;
 
       pc.ontrack = e => {
+        console.log('收到track:', e.track.kind, e.streams);
+
         if (e.streams && e.streams[0]) {
           const stream = e.streams[0];
 
-          updateStatus('已连接，正在显示屏幕共享');
+          console.log('设置视频流，track数量:', stream.getTracks().length);
+          stream.getTracks().forEach(track => {
+            console.log('Track类型:', track.kind, '状态:', track.readyState);
+          });
+
+          updateStatus('已连接，正在显示共享内容');
           remoteVideo.srcObject = stream;
 
           // 确保视频显示并隐藏占位符
           remoteVideo.style.display = 'block';
           videoPlaceholder.style.display = 'none';
 
-          // 立即尝试播放
-          setTimeout(() => {
-            remoteVideo.play().catch(error => {
-              updateStatus('视频播放失败: ' + error.message);
-            });
-          }, 100);
+          // 尝试播放视频
+          remoteVideo.play().then(() => {
+            console.log('视频播放成功');
+            updateStatus('正在播放共享内容');
+          }).catch(error => {
+            console.error('视频自动播放失败:', error);
+            // 如果自动播放失败，显示提示
+            updateStatus('请点击视频播放按钮');
+            // 用户交互后才能播放
+            remoteVideo.addEventListener('click', () => {
+              remoteVideo.play();
+            }, { once: true });
+          });
 
         } else {
+          console.error('没有接收到流');
           updateStatus('错误：没有接收到视频流');
         }
       };
@@ -394,15 +409,17 @@
         }
 
         if (msg.type === 'offer') {
+          console.log('收到发送端的Offer，正在建立连接...', msg);
           updateStatus('收到发送端的Offer，正在建立连接...');
 
           try {
+            console.log('设置远程描述，SDP长度:', msg.sdp ? msg.sdp.length : 'undefined');
             await pc.setRemoteDescription(new RTCSessionDescription({
               type: 'offer',
               sdp: msg.sdp
             }));
             remoteDescriptionSet = true;
-            console.log('远程描述设置成功');
+            console.log('远程描述设置成功，PeerConnection状态:', pc.connectionState, pc.signalingState);
 
             const answer = await pc.createAnswer();
             await pc.setLocalDescription(answer);
@@ -434,6 +451,7 @@
             }
           } else {
             // 远程描述未设置，缓存候选者
+            console.log('缓存ICE候选者', msg.candidate);
             pendingCandidates.push(msg.candidate);
             console.log(`缓存ICE候选者，当前缓存数量: ${pendingCandidates.length}`);
           }

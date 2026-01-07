@@ -3,7 +3,7 @@
 
 <head>
   <meta charset="utf-8">
-  <title>Sender - WebRTC Screen Share</title>
+  <title>Sender - WebRTC 媒体共享</title>
   <style>
     * {
       margin: 0;
@@ -162,12 +162,54 @@
       font-size: 14px;
       font-weight: 500;
     }
+
+    .share-type-selector {
+      margin: 15px auto;
+      text-align: center;
+    }
+
+    .share-type-selector label {
+      font-size: 14px;
+      color: #2c3e50;
+      margin-right: 10px;
+      font-weight: 500;
+    }
+
+    .share-type-selector select {
+      padding: 8px 15px;
+      font-size: 14px;
+      border: 2px solid #007bff;
+      border-radius: 5px;
+      background-color: white;
+      color: #2c3e50;
+      cursor: pointer;
+      transition: all 0.3s;
+    }
+
+    .share-type-selector select:hover {
+      border-color: #0056b3;
+    }
+
+    .share-type-selector select:focus {
+      outline: none;
+      border-color: #0056b3;
+      box-shadow: 0 0 5px rgba(0, 123, 255, 0.3);
+    }
+
+    .btn-camera {
+      background-color: #17a2b8;
+      color: white;
+    }
+
+    .btn-camera:hover:not(:disabled) {
+      background-color: #138496;
+    }
   </style>
 </head>
 
 <body>
   <div class="container">
-    <h2>Sender (共享屏幕)</h2>
+    <h2>Sender (媒体共享)</h2>
 
     <div class="connection-status" id="connectionStatus">
       等待连接到服务器...
@@ -177,8 +219,16 @@
       连接的接收者: 0
     </div>
 
+    <div class="share-type-selector" id="shareTypeSelector" style="display: none;">
+      <label for="shareType">选择共享类型：</label>
+      <select id="shareType">
+        <option value="screen">屏幕共享</option>
+        <option value="camera">摄像头</option>
+      </select>
+    </div>
+
     <div class="button-container">
-      <button id="startBtn" class="btn btn-start" onclick="start()" style="display: none;">开始屏幕共享</button>
+      <button id="startBtn" class="btn btn-start" onclick="start()" style="display: none;">开始共享</button>
       <button id="stopBtn" class="btn btn-stop" onclick="stop()" style="display: none;">停止共享</button>
     </div>
 
@@ -198,8 +248,11 @@
     const receiverCount = document.getElementById('receiverCount');
     const receiverList = document.getElementById('receiverList');
     const receiverItems = document.getElementById('receiverItems');
+    const shareTypeSelector = document.getElementById('shareTypeSelector');
+    const shareType = document.getElementById('shareType');
 
     let stream = null;
+    let currentShareType = 'screen'; // 当前共享类型
     let peerConnections = new Map(); // 存储多个RTCPeerConnection，key为receiverId
     let receiverStates = new Map(); // 存储每个接收者的连接状态
 
@@ -208,6 +261,7 @@
     socket.addEventListener('open', () => {
       console.log('WebSocket连接已建立');
       socket.send(JSON.stringify({ type: 'sender' }));
+      shareTypeSelector.style.display = 'block';
       startBtn.style.display = 'block';
       connectionStatus.textContent = '已连接到服务器';
     });
@@ -299,10 +353,12 @@
         .filter(status => status === 'connected').length;
       const totalCount = receiverStates.size;
 
+      const shareTypeText = currentShareType === 'camera' ? '摄像头' : '屏幕';
+
       if (totalCount === 0) {
-        connectionStatus.textContent = stream ? '正在共享屏幕，等待接收者连接...' : '已连接到服务器';
+        connectionStatus.textContent = stream ? `正在共享${shareTypeText}，等待接收者连接...` : '已连接到服务器';
       } else {
-        connectionStatus.textContent = `正在共享屏幕，${connectedCount}/${totalCount} 个接收者已连接`;
+        connectionStatus.textContent = `正在共享${shareTypeText}，${connectedCount}/${totalCount} 个接收者已连接`;
       }
     }
 
@@ -386,7 +442,7 @@
           const pc = peerConnections.get(receiverId);
 
           if (pc) {
-            console.log(`收到接收者 ${receiverId} 的ICE candidate`);
+            console.log(`收到接收者 ${receiverId} 的ICE candidate`, msg.candidate);
             await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
           } else {
             console.log(`接收者 ${receiverId} 的连接不存在，无法添加candidate`);
@@ -451,26 +507,48 @@
 
     async function start() {
       try {
-        console.log('请选择要共享的屏幕...');
-        stream = await navigator.mediaDevices.getDisplayMedia({
-          video: {
-            width: { ideal: 1920 },
-            height: { ideal: 1080 },
-            frameRate: { ideal: 30 }
-          },
-          audio: false,
-          selfBrowserSurface: 'include',
-          // preferCurrentTab: true, // 试验属性，会套娃
-        });
+        currentShareType = shareType.value;
+
+        if (currentShareType === 'camera') {
+          console.log('请允许访问摄像头...');
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+              frameRate: { ideal: 30 }
+            },
+            audio: true  // 摄像头模式包含音频
+          });
+        } else {
+          console.log('请选择要共享的屏幕...');
+          stream = await navigator.mediaDevices.getDisplayMedia({
+            video: {
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+              frameRate: { ideal: 30 }
+            },
+            audio: false,
+            selfBrowserSurface: 'include',
+            // preferCurrentTab: true, // 试验属性，会套娃
+          });
+        }
 
         localVideo.srcObject = stream;
         localVideo.style.display = 'block';
+        localVideo.muted = true; // 本地预览静音，避免回音
         startBtn.style.display = 'none';
-        stopBtn.style.display = 'block';
+        stopBtn.style.display = 'none';
+        shareTypeSelector.style.display = 'none'; // 共享时隐藏选择器
 
-        // 监听屏幕共享结束事件
-        stream.getVideoTracks()[0].addEventListener('ended', () => {
-          console.log('用户结束了屏幕共享');
+        // 延迟显示停止按钮，避免布局闪烁
+        setTimeout(() => {
+          stopBtn.style.display = 'block';
+        }, 100);
+
+        // 监听媒体流结束事件
+        stream.getTracks()[0].addEventListener('ended', () => {
+          const shareTypeText = currentShareType === 'camera' ? '摄像头' : '屏幕共享';
+          console.log(`用户结束了${shareTypeText}`);
           stop();
         });
 
@@ -483,13 +561,16 @@
         // 通知服务器开始共享
         socket.send(JSON.stringify({ type: 'sender_sharing_started' }));
 
-        console.log('开始共享屏幕...');
+        const shareTypeText = currentShareType === 'camera' ? '摄像头' : '屏幕';
+        console.log(`开始共享${shareTypeText}...`);
         updateConnectionStatus();
 
       } catch (error) {
-        console.log('屏幕共享失败: ' + error.message);
+        const shareTypeText = currentShareType === 'camera' ? '摄像头' : '屏幕';
+        console.log(`${shareTypeText}共享失败: ${error.message}`);
         startBtn.style.display = 'block';
-        connectionStatus.textContent = '屏幕共享失败: ' + error.message;
+        shareTypeSelector.style.display = 'block';
+        connectionStatus.textContent = `${shareTypeText}共享失败: ${error.message}`;
       }
     }
 
@@ -502,8 +583,10 @@
       localVideo.style.display = 'none';
       startBtn.style.display = 'block';
       stopBtn.style.display = 'none';
+      shareTypeSelector.style.display = 'block'; // 停止后重新显示选择器
 
-      console.log('屏幕共享已停止');
+      const shareTypeText = currentShareType === 'camera' ? '摄像头' : '屏幕';
+      console.log(`${shareTypeText}共享已停止`);
 
       // 通知服务器停止共享
       socket.send(JSON.stringify({ type: 'sender_sharing_stopped' }));
