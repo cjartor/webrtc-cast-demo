@@ -44,7 +44,7 @@ class Room {
   async createSenderConnection() {
     const pc = new wrtc.RTCPeerConnection({
       iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' }
+
       ]
     });
 
@@ -97,7 +97,7 @@ class Room {
     const receiverId = nextReceiverId++;
     const pc = new wrtc.RTCPeerConnection({
       iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' }
+
       ]
     });
 
