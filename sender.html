@@ -219,6 +219,14 @@
       连接的接收者: 0
     </div>
 
+    <div class="share-type-selector" id="roomInputContainer">
+      <label for="roomId">房间ID：</label>
+      <input type="text" id="roomId" placeholder="输入房间ID（如: room123）"
+        style="padding: 8px 15px; font-size: 14px; border: 2px solid #007bff; border-radius: 5px; margin-right: 10px; width: 200px;"
+        value="default">
+      <button class="btn btn-start" onclick="joinRoom()" id="joinRoomBtn">加入房间</button>
+    </div>
+
     <div class="share-type-selector" id="shareTypeSelector" style="display: none;">
       <label for="shareType">选择共享类型：</label>
       <select id="shareType">
@@ -250,26 +258,160 @@
     const receiverItems = document.getElementById('receiverItems');
     const shareTypeSelector = document.getElementById('shareTypeSelector');
     const shareType = document.getElementById('shareType');
+    const roomInputContainer = document.getElementById('roomInputContainer');
+    const roomIdInput = document.getElementById('roomId');
+    const joinRoomBtn = document.getElementById('joinRoomBtn');
 
     let stream = null;
     let currentShareType = 'screen'; // 当前共享类型
+    let currentRoomId = null;
+    let signalingPC = null; // 信令PeerConnection
+    let signalingDataChannel = null; // 信令Data Channel
     let peerConnections = new Map(); // 存储多个RTCPeerConnection，key为receiverId
     let receiverStates = new Map(); // 存储每个接收者的连接状态
 
-    const socket = new WebSocket('ws://localhost:3000');
+    function waitForIceGatheringComplete(pc) {
+      if (pc.iceGatheringState === 'complete') return Promise.resolve();
+      return new Promise((resolve) => {
+        const onStateChange = () => {
+          if (pc.iceGatheringState === 'complete') {
+            pc.removeEventListener('icegatheringstatechange', onStateChange);
+            resolve();
+          }
+        };
+        pc.addEventListener('icegatheringstatechange', onStateChange);
+      });
+    }
 
-    socket.addEventListener('open', () => {
-      console.log('WebSocket连接已建立');
-      socket.send(JSON.stringify({ type: 'sender' }));
-      shareTypeSelector.style.display = 'block';
-      startBtn.style.display = 'block';
-      connectionStatus.textContent = '已连接到服务器';
-    });
+    // 加入房间（作为sender）- 建立信令Data Channel
+    async function joinRoom() {
+      const roomId = roomIdInput.value.trim();
+      if (!roomId) {
+        alert('请输入房间ID');
+        return;
+      }
 
-    socket.addEventListener('error', (error) => {
-      console.log('WebSocket连接错误');
-      connectionStatus.textContent = '连接到服务器失败';
-    });
+      try {
+        currentRoomId = roomId;
+        console.log('加入房间:', roomId);
+        connectionStatus.textContent = '正在连接...';
+        joinRoomBtn.disabled = true;
+
+        // 1. 创建信令PeerConnection
+        signalingPC = new RTCPeerConnection({
+          iceServers: [
+            { urls: 'stun:stun.l.google.com:19302' }
+          ]
+        });
+
+        // 信令PC不走 trickle ICE（不调用 /candidate），等ICE收集完后一次性把 candidates 带在SDP里
+
+        // 2. 创建Data Channel（客户端创建）
+        signalingDataChannel = signalingPC.createDataChannel('signaling', {
+          ordered: true
+        });
+
+        signalingDataChannel.onopen = () => {
+          console.log('信令Data Channel已打开');
+          connectionStatus.textContent = `已加入房间: ${roomId}`;
+          roomInputContainer.style.display = 'none';
+          shareTypeSelector.style.display = 'block';
+          startBtn.style.display = 'block';
+        };
+
+        signalingDataChannel.onmessage = (event) => {
+          try {
+            const message = JSON.parse(event.data);
+            console.log('收到信令消息:', message);
+            handleMessage(message);
+          } catch (error) {
+            console.error('处理信令消息错误:', error);
+          }
+        };
+
+        signalingDataChannel.onerror = (error) => {
+          console.error('Data Channel错误:', error);
+          connectionStatus.textContent = '连接失败';
+        };
+
+        signalingDataChannel.onclose = () => {
+          console.log('信令Data Channel关闭');
+          closeConnection();
+        };
+
+        // 3. 创建offer
+        const offer = await signalingPC.createOffer();
+        await signalingPC.setLocalDescription(offer);
+        await waitForIceGatheringComplete(signalingPC);
+
+        // 4. 发送offer到服务器
+        const response = await fetch(`/api/room/${roomId}/join`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            role: 'sender',
+            sdp: signalingPC.localDescription.sdp
+          })
+        });
+
+        const data = await response.json();
+        console.log('服务器返回数据:', data);
+
+        if (data.error) {
+          throw new Error(data.error);
+        }
+
+        if (!data.sdp) {
+          throw new Error('服务器未返回 SDP');
+        }
+
+        // 5. 设置服务器的answer
+        await signalingPC.setRemoteDescription({
+          type: data.type || 'answer',
+          sdp: data.sdp
+        });
+
+        console.log('信令连接建立成功');
+
+      } catch (error) {
+        console.error('加入房间失败:', error);
+        connectionStatus.textContent = '加入房间失败';
+        joinRoomBtn.disabled = false;
+        closeConnection();
+      }
+    }
+
+    // 关闭连接
+    function closeConnection() {
+      if (signalingDataChannel) {
+        signalingDataChannel.close();
+        signalingDataChannel = null;
+      }
+      if (signalingPC) {
+        signalingPC.close();
+        signalingPC = null;
+      }
+      currentRoomId = null;
+      roomInputContainer.style.display = 'block';
+      shareTypeSelector.style.display = 'none';
+      startBtn.style.display = 'none';
+      stopBtn.style.display = 'none';
+      joinRoomBtn.disabled = false;
+    }
+
+    // 通过Data Channel发送消息
+    function sendMessage(message) {
+      if (!signalingDataChannel || signalingDataChannel.readyState !== 'open') {
+        console.error('信令Data Channel未打开');
+        return;
+      }
+
+      try {
+        signalingDataChannel.send(JSON.stringify(message));
+      } catch (error) {
+        console.error('发送消息失败:', error);
+      }
+    }
 
     // 创建RTCPeerConnection的函数
     function createPeerConnection(receiverId) {
@@ -282,11 +424,11 @@
 
       pc.onicecandidate = e => {
         if (e.candidate) {
-          socket.send(JSON.stringify({
+          sendMessage({
             type: 'candidate',
             candidate: e.candidate,
             receiverId: receiverId
-          }));
+          });
           console.log(`发送ICE candidate到接收者 ${receiverId}`);
         }
       };
@@ -390,11 +532,11 @@
         const offer = await pc.createOffer();
         await pc.setLocalDescription(offer);
 
-        socket.send(JSON.stringify({
+        sendMessage({
           type: 'offer',
           sdp: pc.localDescription.sdp,
           receiverId: receiverId
-        }));
+        });
 
         console.log(`向接收者 ${receiverId} 发送offer`);
         updateReceiverState(receiverId, 'connecting');
@@ -403,23 +545,9 @@
       }
     }
 
-    socket.onmessage = async (event) => {
+    // 处理接收到的消息
+    async function handleMessage(msg) {
       try {
-        let data;
-
-        // 处理不同类型的消息数据
-        if (typeof event.data === 'string') {
-          data = event.data;
-        } else if (event.data instanceof Blob) {
-          data = await event.data.text();
-        } else if (event.data instanceof ArrayBuffer) {
-          data = new TextDecoder().decode(event.data);
-        } else {
-          console.log('收到未知类型的消息: ' + typeof event.data);
-          return;
-        }
-
-        const msg = JSON.parse(data);
         console.log('收到消息:', msg.type, msg.receiverId || '');
 
         if (msg.type === 'answer') {
@@ -493,7 +621,7 @@
         console.error('消息处理错误:', error);
         console.log('连接出错: ' + error.message);
       }
-    };
+    }
 
     // 更新接收者计数显示
     function updateReceiverCount(count) {
@@ -528,7 +656,7 @@
               frameRate: { ideal: 30 }
             },
             audio: false,
-            selfBrowserSurface: 'include',
+            // selfBrowserSurface: 'include',
             // preferCurrentTab: true, // 试验属性，会套娃
           });
         }
@@ -559,7 +687,7 @@
         }
 
         // 通知服务器开始共享
-        socket.send(JSON.stringify({ type: 'sender_sharing_started' }));
+        sendMessage({ type: 'sender_sharing_started' });
 
         const shareTypeText = currentShareType === 'camera' ? '摄像头' : '屏幕';
         console.log(`开始共享${shareTypeText}...`);
@@ -589,7 +717,7 @@
       console.log(`${shareTypeText}共享已停止`);
 
       // 通知服务器停止共享
-      socket.send(JSON.stringify({ type: 'sender_sharing_stopped' }));
+      sendMessage({ type: 'sender_sharing_stopped' });
 
       // 关闭所有PeerConnection
       peerConnections.forEach((pc, receiverId) => {
@@ -605,6 +733,16 @@
 
       updateConnectionStatus();
     }
+
+    // 页面卸载时断开连接
+    window.addEventListener('beforeunload', () => {
+      if (signalingDataChannel) {
+        signalingDataChannel.close();
+      }
+      if (signalingPC) {
+        signalingPC.close();
+      }
+    });
   </script>
 </body>
 
