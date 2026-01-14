@@ -17,8 +17,8 @@ S->>SV: HTTP POST /api/room/:roomId/join {role:"sender", sdp:offer}
 SV->>SV: 创建 sender 信令PC；setRemote(offer)；createAnswer+setLocal
 SV-->>S: HTTP 200 {type:"answer", sdp:answer}
 S->>S: setRemote(answer)
-S<->>SV: WebRTC 信令PC 连接建立
-S<->>SV: DataChannel "signaling" open
+Note over S,SV: WebRTC 信令PC 连接建立
+Note over S,SV: DataChannel "signaling" open
 SV-->>S: DC {type:"receiver_count_update", count:0}
 ```
 
@@ -35,8 +35,8 @@ SV->>SV: createOffer+setLocal(offer)
 SV-->>R: HTTP 200 {type:"offer", sdp:offer, clientId:receiverId}
 R->>R: setRemote(offer)；createAnswer+setLocal(answer)
 R->>SV: HTTP POST /api/room/:roomId/answer {role:"receiver", receiverId, sdp:answer}
-R<->>SV: WebRTC 信令PC 连接建立
-R<->>SV: DataChannel "signaling" open
+Note over R,SV: WebRTC 信令PC 连接建立
+Note over R,SV: DataChannel "signaling" open
 SV-->>R: DC {type:"receiver_id", receiverId}
 SV-->>S: DC {type:"new_receiver", receiverId, count:+1}
 alt Sender 正在共享
@@ -72,7 +72,7 @@ R-->>SV: DC {type:"candidate", candidate}
 SV-->>S: DC {type:"candidate", receiverId, candidate}
 end
 
-S<->>R: WebRTC 媒体流(P2P) 传输（video/audio tracks）
+Note over S,R: WebRTC 媒体流(P2P) 传输（video/audio tracks）
 ```
 
 ## 4) 停止共享 / 断开
